@@ -1,0 +1,102 @@
+from sqlalchemy import Column, ForeignKey, String, Text
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
+
+from database import Base
+
+import uuid
+
+
+class User(Base):
+
+    __tablename__ = "users"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    name = Column(String)
+
+    emailId = Column(
+        String,
+        unique=True,
+        nullable=False
+    )
+
+    passWd = Column(
+        String(255),
+        nullable=False
+    )
+
+    projects = relationship(
+        "Project",
+        back_populates="owner"
+    )
+
+
+class Project(Base):
+
+    __tablename__ = "projects"
+
+    pid = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    project_name = Column(String)
+
+    github_url = Column(
+        String,
+        nullable=False
+    )
+
+    owner_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id")
+    )
+
+    owner = relationship(
+        "User",
+        back_populates="projects"
+    )
+
+    analyses = relationship(
+        "ProjectAnalysis",
+        back_populates="project"
+    )
+
+
+class ProjectAnalysis(Base):
+
+    __tablename__ = "project_analyses"
+
+    analysis_id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    project_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.pid")
+    )
+
+    section_detected = Column(String)
+
+    ai_summary = Column(Text)
+
+    architecture_explanation = Column(Text)
+
+    dependency_mapping = Column(Text)
+
+    authentication_flow = Column(Text)
+
+    module_summary = Column(Text)
+
+    project = relationship(
+        "Project",
+        back_populates="analyses"
+    )
