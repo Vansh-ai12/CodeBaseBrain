@@ -247,10 +247,10 @@ def generate_repo_embeddings(url: str, BATCH_SIZE = 100):
 
 
 
-result = generate_repo_embeddings(
-    "https://github.com/Vansh-ai12/Montessa-Personal-Finance-Tracker-"
-)
+if __name__ == "__main__":
 
-print(result)
+    result = generate_repo_embeddings(
+        "https://github.com/Vansh-ai12/Montessa-Personal-Finance-Tracker-"
+    )
 
-
+    print(result)

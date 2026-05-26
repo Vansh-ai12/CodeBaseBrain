@@ -6,6 +6,33 @@ from dotenv import load_dotenv
 from groq import Groq
 from groq import RateLimitError
 
+from schemas import AnalysisCreateSchema
+
+
+
+from langchain_qdrant import QdrantVectorStore
+from sentence_transformers import SentenceTransformer
+
+from qdrant_client.http.models import Filter, FieldCondition, MatchValue
+
+from pydantic import ValidationError
+
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+embeddings_model = SentenceTransformer(
+    EMBEDDING_MODEL
+)
+
+
+
+vector_db = QdrantVectorStore.from_existing_collection(
+    url="http://localhost:6333",
+    collection_name="repo_chunks",
+    embedding=embeddings_model,
+)
+
+MAX_CONTEXT_CHARS = 12000
+
 
 load_dotenv()
 
@@ -14,8 +41,39 @@ client = Groq(
     api_key=os.getenv("GROQ_API_KEY")
 )
 
+def search_query_context(user_query: str,repo_url: str):
 
-def analyze_repository(user_query: str):
+    search_results = vector_db.similarity_search(
+        query=user_query,
+        k=5,
+        filter=Filter(
+            must=[
+                FieldCondition(
+                    key="repo_url",
+                    match=MatchValue(value=repo_url)
+                )
+            ]
+        )
+    )
+
+    if not search_results:
+        return "No relevant context found."
+
+    context = "\n\n---\n\n".join(
+        [
+            f"Content:\n{result.page_content}\n\n"
+            f"Source: {result.metadata.get('file_path', 'N/A')}"
+            for result in search_results
+        ]
+    )
+
+    return context[:MAX_CONTEXT_CHARS]
+
+
+
+
+
+def analyze_repository(user_query: str, repo_url:str):
 
     with open(
         "System_Prompt.txt",
@@ -25,16 +83,28 @@ def analyze_repository(user_query: str):
 
         system_prompt = file.read()
 
+    user_query_context = search_query_context(user_query,repo_url)
+
     message_history = [
-        {
-            "role": "system",
-            "content": system_prompt
-        },
-        {
-            "role": "user",
-            "content": user_query
-        }
+    {
+        "role": "system",
+        "content": system_prompt
+    },
+    {
+        "role": "user",
+        "content": (
+            f"Repository Context:\n\n"
+            f"{user_query_context}\n\n"
+            f"User Question:\n{user_query}"
+        )
+    }
     ]
+
+    if user_query_context == "No relevant context found.":
+
+        raise Exception(
+            "No semantic matches found"
+        )
 
     completed_steps = set()
 
@@ -77,7 +147,7 @@ def analyze_repository(user_query: str):
                 "content"
             )
 
-
+          
 
             if step in completed_steps and step != "OUTPUT":
 
@@ -142,9 +212,23 @@ def analyze_repository(user_query: str):
 
             elif step == "OUTPUT":
 
+                try:
+
+                    validated_output = AnalysisCreateSchema(
+                        **content
+                    )
+
+                except ValidationError as e:
+
+                    raise Exception(
+                        f"Invalid AI response structure: {str(e)}"
+                    )
+
+                final_output = validated_output.model_dump()
+
                 print("\n🤖 FINAL OUTPUT:\n")
 
-                final_output = content
+                final_output = validated_output.model_dump()
 
                 print(
                     json.dumps(
@@ -213,32 +297,3 @@ def analyze_repository(user_query: str):
     return None
 
 
-
-query = """
-Repository Structure:
-
-backend/
-├── routes/
-├── auth/
-├── models.py
-├── database.py
-├── requirements.txt
-
-requirements.txt contains:
-- fastapi
-- sqlalchemy
-- psycopg2
-- pyjwt
-
-Question:
-Explain the JWT authentication flow
-and tell which file probably handles it.
-"""
-
-result = analyze_repository(query)
-
-print("\n========================")
-print("FINAL RESULT")
-print("========================\n")
-
-print(result)

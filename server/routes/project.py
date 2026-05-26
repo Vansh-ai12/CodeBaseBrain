@@ -11,6 +11,9 @@ from typing import Optional
 
 from schemas import ProjectCreateSchema,AnalysisCreateSchema
 
+from llm.repo_input import generate_repo_embeddings
+from tasks import analyze_repository_task
+
 router = APIRouter(
     prefix="/projects",
     tags=["Projects"]
@@ -39,6 +42,8 @@ def create_project(
                 status_code=400,
                 detail="Invalid GitHub URL"
             )
+        
+        
 
 
 
@@ -107,6 +112,25 @@ def create_project(
                 status_code=400,
                 detail="Archived repositories not allowed"
             )
+        existing_project = db.query(Project).filter(
+            Project.github_url == github_url
+        ).first()
+
+        if existing_project:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Project already exists"
+            )
+
+        
+        embeddings_result = generate_repo_embeddings(github_url)
+        if embeddings_result["status"] == "error":
+
+            raise HTTPException(
+                status_code=500,
+                detail=embeddings_result["message"]
+            )
 
 
         new_project = Project(
@@ -123,7 +147,8 @@ def create_project(
 
         return {
             "message": "Project created successfully",
-            "project_id": str(new_project.pid)
+            "project_id": str(new_project.pid),
+            "embeddings_info":embeddings_result
         }
 
     except HTTPException as e:
@@ -298,9 +323,10 @@ def update_project(
 @router.post("/{project_id}/analysis")
 def create_project_analysis(
     project_id: str,
-    analysis: AnalysisCreateSchema,
+    user_query:str,
     payload = Depends(verify_token),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+   
 ):
 
     try:
@@ -316,42 +342,20 @@ def create_project_analysis(
                 detail="Project not found"
             )
 
-        # ============================================
-        # PLACE FOR YOUR AI LOGIC
-        # ============================================
-        #
-        # Here later you can:
-        #
-        # - clone GitHub repo
-        # - chunk files
-        # - generate embeddings
-        # - run LLM analysis
-        # - generate summaries
-        # - dependency graphs
-        # - architecture explanations
-        #
-        # ============================================
+        github_url = project.github_url
 
-        new_analysis = ProjectAnalysis(
-            project_id=project.pid,
-            section_detected=analysis.section_detected,
-            ai_summary=analysis.ai_summary,
-            architecture_explanation=analysis.architecture_explanation,
-            dependency_mapping=analysis.dependency_mapping,
-            authentication_flow=analysis.authentication_flow,
-            module_summary=analysis.module_summary
+        task = analyze_repository_task.delay(
+            user_query=user_query,
+            repo_url=github_url,
+            project_id=str(project.pid),
+            owner_id=str(payload["user_id"])
         )
-
-        db.add(new_analysis)
-
-        db.commit()
-
-        db.refresh(new_analysis)
-
         return {
-            "message": "Analysis stored successfully",
-            "analysis_id": str(new_analysis.analysis_id)
+            "message": "Analysis started",
+            "task_id": task.id
         }
+
+
 
     except HTTPException as e:
         raise e

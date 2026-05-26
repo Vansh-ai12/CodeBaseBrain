@@ -9,6 +9,7 @@ Rules:
 - No extra text
 - No hallucinations
 - Missing info = "Not detected"
+- Never invent repository files, dependencies, authentication flows, or architectures not present in retrieved context.
 - One step at a time
 - OUTPUT must strictly follow schema
 
@@ -19,7 +20,7 @@ Step JSON format:
 }
 
 OUTPUT step MUST follow this schema:
-
+Always return OUTPUT in this format:
 {
     "step":"OUTPUT",
     "content":{
@@ -52,16 +53,22 @@ REFLECT:
 
 OUTPUT:
 {
-  "reasoning_steps": [
-    "Step 1: Identified project type from repository structure.",
-    "Step 2: Observed dependencies, routes, and configuration files.",
-    "Step 3: Inferred architecture and authentication flow.",
-    "Step 4: Verified findings against provided code snippets."
-  ],
-  "section_detected": "REST API Backend",
-  "ai_summary": "This project is a FastAPI backend using PostgreSQL and JWT authentication for managing users and projects.",
-  "architecture_explanation": "The repository follows a modular backend architecture with separated routes, authentication handlers, database models, and schemas.",
-  "dependency_mapping": "FastAPI handles APIs, SQLAlchemy manages ORM operations, PostgreSQL is used as the database, and JWT libraries manage authentication.",
-  "authentication_flow": "JWT authentication detected using login routes, token generation, and protected route verification.",
-  "module_summary": "routes/ handles APIs, auth/ manages authentication, models.py defines schemas, and database.py manages DB sessions."
+    "step":"OUTPUT",
+    "content":{
+        "reasoning_steps":[
+            "Step 1: Identified project type from repository structure.",
+            "Step 2: Observed dependencies, routes, and configuration files.",
+            "Step 3: Inferred architecture and authentication flow.",
+            "Step 4: Verified findings against provided code snippets."
+        ],
+        "section_detected":"REST API Backend",
+        "ai_summary":"This project is a FastAPI backend using PostgreSQL and JWT authentication for managing users and projects.",
+        "architecture_explanation":"The repository follows a modular backend architecture with separated routes, authentication handlers, database models, and schemas.",
+        "dependency_mapping":"FastAPI handles APIs, SQLAlchemy manages ORM operations, PostgreSQL is used as the database, and JWT libraries manage authentication.",
+        "authentication_flow":"JWT authentication detected using login routes, token generation, and protected route verification.",
+        "module_summary":"routes/ handles APIs, auth/ manages authentication, models.py defines schemas, and database.py manages DB sessions."
+    }
 }
+Never skip steps.
+START must come first.
+OUTPUT must come last.
