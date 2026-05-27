@@ -9,10 +9,34 @@ from models import Project, ProjectAnalysis
 from pydantic import BaseModel
 from typing import Optional
 
-from schemas import ProjectCreateSchema,AnalysisCreateSchema
+from schemas import (
+    APIResponseSchema,
+    AnalysisResponseSchema,
+    ProjectCreateSchema,
+    AnalysisCreateSchema,
+    ProjectResponseSchema,
+    ProjectListResponseSchema,
+    AnalysisListResponseSchema,
+    TaskStartResponseSchema,
+    RepositorySummaryResponseSchema,
+    TaskStatusSchema
+)
 
-from llm.repo_input import generate_repo_embeddings
+from tasks import generate_repo_embeddings
 from tasks import analyze_repository_task
+from celery.result import AsyncResult
+from tasks import app
+
+from qdrant_client.http.models import (
+    Filter,
+    FieldCondition,
+    MatchValue
+)
+
+from llm.repo_input import (
+    qdrant,
+    QDRANT_COLLECTION
+)
 
 router = APIRouter(
     prefix="/projects",
@@ -21,7 +45,47 @@ router = APIRouter(
 
 
 
-@router.post("/create")
+def normalize_github_url(
+    github_url: str
+):
+
+    github_url = github_url.strip()
+
+    github_url = github_url.lower()
+
+    github_url = github_url.rstrip("/")
+
+    github_url = github_url.replace(
+        ".git",
+        ""
+    )
+
+    return github_url
+
+
+@router.get(
+    "/tasks/{task_id}",
+    response_model=TaskStatusSchema
+)
+def get_task_status(task_id: str):
+
+    task = AsyncResult(task_id, app=app)
+
+    return {
+        "task_id": task_id,
+        "status": task.status,
+        "result": (
+            str(task.result)
+            if task.failed()
+            else task.result
+        ) if task.ready() else None
+    }
+
+
+@router.post(
+    "/create",
+    response_model=APIResponseSchema
+)
 def create_project(
     project: ProjectCreateSchema,
     payload = Depends(verify_token),
@@ -30,7 +94,9 @@ def create_project(
 
     try:
 
-        github_url = project.github_url.strip()
+        github_url = normalize_github_url(
+            project.github_url
+        )
 
 
 
@@ -113,7 +179,8 @@ def create_project(
                 detail="Archived repositories not allowed"
             )
         existing_project = db.query(Project).filter(
-            Project.github_url == github_url
+            Project.github_url == github_url,
+            Project.owner_id == payload["user_id"]
         ).first()
 
         if existing_project:
@@ -124,13 +191,8 @@ def create_project(
             )
 
         
-        embeddings_result = generate_repo_embeddings(github_url)
-        if embeddings_result["status"] == "error":
-
-            raise HTTPException(
-                status_code=500,
-                detail=embeddings_result["message"]
-            )
+        
+        
 
 
         new_project = Project(
@@ -145,10 +207,19 @@ def create_project(
 
         db.refresh(new_project)
 
+        embedding_task = generate_repo_embeddings.delay(
+            github_url,
+            str(new_project.pid),
+            str(payload["user_id"])
+        )
+
         return {
+            "status": "success",
             "message": "Project created successfully",
-            "project_id": str(new_project.pid),
-            "embeddings_info":embeddings_result
+            "data": {
+                "project_id": str(new_project.pid),
+                "embedding_task_id": embedding_task.id
+            }
         }
 
     except HTTPException as e:
@@ -173,7 +244,7 @@ def create_project(
 
 
 
-@router.get("/")
+@router.get("/", response_model=ProjectListResponseSchema)
 def get_all_projects(
     payload = Depends(verify_token),
     db: Session = Depends(get_db)
@@ -198,7 +269,7 @@ def get_all_projects(
 
 
 
-@router.get("/{project_id}")
+@router.get("/{project_id}", response_model=ProjectResponseSchema)
 def get_project(
     project_id: str,
     payload = Depends(verify_token),
@@ -232,7 +303,10 @@ def get_project(
 
 
 
-@router.delete("/{project_id}")
+@router.delete(
+    "/{project_id}",
+    response_model=APIResponseSchema
+)
 def delete_project(
     project_id: str,
     payload = Depends(verify_token),
@@ -251,13 +325,33 @@ def delete_project(
                 status_code=404,
                 detail="Project not found"
             )
+        qdrant.delete(
+            collection_name=QDRANT_COLLECTION,
+
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="project_id",
+                        match=MatchValue(
+                            value=str(project.pid)
+                        )
+                    )
+                ]
+            )
+        )
+
+        db.query(ProjectAnalysis).filter(
+            ProjectAnalysis.project_id == project.pid
+        ).delete()
 
         db.delete(project)
 
         db.commit()
 
         return {
-            "message": "Project deleted successfully"
+            "status": "success",
+            "message": "Project deleted successfully",
+            "data": None
         }
 
     except HTTPException as e:
@@ -274,7 +368,10 @@ def delete_project(
 
 
 
-@router.put("/{project_id}")
+@router.put(
+    "/{project_id}",
+    response_model=APIResponseSchema
+)
 def update_project(
     project_id: str,
     updated_project: ProjectCreateSchema,
@@ -283,6 +380,75 @@ def update_project(
 ):
 
     try:
+
+        github_url = normalize_github_url(
+            updated_project.github_url
+        )
+
+        if not github_url.startswith(
+            "https://github.com/"
+        ):
+
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid GitHub URL"
+            )
+
+        parts = github_url.rstrip("/").split("/")
+
+        if len(parts) < 5:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid repository URL"
+            )
+
+        owner = parts[-2]
+
+        repo_name = parts[-1].replace(
+            ".git",
+            ""
+        )
+
+        github_api = (
+            f"https://api.github.com/repos/"
+            f"{owner}/{repo_name}"
+        )
+
+        response = requests.get(
+            github_api,
+            timeout=10
+        )
+
+        if response.status_code == 404:
+
+            raise HTTPException(
+                status_code=404,
+                detail="Repository not found"
+            )
+
+        if response.status_code != 200:
+
+            raise HTTPException(
+                status_code=400,
+                detail="GitHub API error"
+            )
+
+        repo_data = response.json()
+
+        if repo_data.get("private"):
+
+            raise HTTPException(
+                status_code=403,
+                detail="Private repositories are not allowed"
+            )
+
+        if repo_data.get("archived"):
+
+            raise HTTPException(
+                status_code=400,
+                detail="Archived repositories not allowed"
+            )
 
         project = db.query(Project).filter(
             Project.pid == project_id,
@@ -294,20 +460,67 @@ def update_project(
                 status_code=404,
                 detail="Project not found"
             )
+        existing_project = db.query(Project).filter(
+            Project.github_url == github_url,
+            Project.owner_id == payload["user_id"],
+            Project.pid != project.pid
+        ).first()
 
+        if existing_project:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Project with this repository already exists"
+            )
+
+        
+        qdrant.delete(
+            collection_name=QDRANT_COLLECTION,
+
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="project_id",
+                        match=MatchValue(
+                            value=str(project.pid)
+                        )
+                    )
+                ]
+            )
+        )
+        db.query(ProjectAnalysis).filter(
+            ProjectAnalysis.project_id == project.pid
+        ).delete()
+        project.repo_summary = None
         project.project_name = updated_project.project_name
-        project.github_url = updated_project.github_url
+        project.github_url = github_url
 
         db.commit()
 
         db.refresh(project)
 
-        return {
-            "message": "Project updated successfully"
-        }
+        embedding_task = generate_repo_embeddings.delay(
+            github_url,
+            str(project.pid),
+            str(payload["user_id"])
+        )
 
+        return {
+            "status": "success",
+            "message": "Project updated successfully",
+            "data": {
+                "embedding_task_id": embedding_task.id
+            }
+        }
     except HTTPException as e:
         raise e
+
+    except requests.exceptions.RequestException:
+
+        raise HTTPException(
+            status_code=500,
+            detail="GitHub API request failed"
+        )
 
     except Exception as e:
 
@@ -320,7 +533,7 @@ def update_project(
 
 
 
-@router.post("/{project_id}/analysis")
+@router.post("/{project_id}/analysis", response_model=TaskStartResponseSchema)
 def create_project_analysis(
     project_id: str,
     user_query:str,
@@ -371,7 +584,7 @@ def create_project_analysis(
 
 
 
-@router.get("/{project_id}/analysis")
+@router.get("/{project_id}/analysis", response_model=AnalysisListResponseSchema)
 def get_project_analyses(
     project_id: str,
     payload = Depends(verify_token),
@@ -412,7 +625,7 @@ def get_project_analyses(
 
 
 
-@router.get("/{project_id}/analysis/{analysis_id}")
+@router.get("/{project_id}/analysis/{analysis_id}", response_model=AnalysisResponseSchema)
 def get_single_analysis(
     project_id: str,
     analysis_id: str,

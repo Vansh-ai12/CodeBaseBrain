@@ -13,7 +13,13 @@ from passlib.context import CryptContext
 
 import jwt
 
-SECRET_KEY = "your_super_secret_key"
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+SECRET_KEY = os.getenv("SECRET_KEY")
+
 ALGORITHM = "HS256"
 
 pwd_context = CryptContext(

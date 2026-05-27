@@ -1,10 +1,12 @@
-from sqlalchemy import Column, ForeignKey, String, Text
+from sqlalchemy import Column, ForeignKey, String, Text , Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from database import Base
 
 import uuid
+
+from sqlalchemy import UniqueConstraint
 
 
 class User(Base):
@@ -33,6 +35,10 @@ class User(Base):
     projects = relationship(
         "Project",
         back_populates="owner"
+    )
+    analysis_count = Column(
+        Integer,
+        default=0
     )
 
 
@@ -67,6 +73,15 @@ class Project(Base):
         "ProjectAnalysis",
         back_populates="project"
     )
+    repo_summary = Column(Text)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "github_url",
+            "owner_id",
+            name="unique_user_repo"
+        ),
+    )
 
 
 class ProjectAnalysis(Base):
@@ -96,7 +111,10 @@ class ProjectAnalysis(Base):
 
     module_summary = Column(Text)
 
+
     project = relationship(
         "Project",
         back_populates="analyses"
     )
+
+

@@ -81,9 +81,19 @@ def initialize_qdrant():
 
 qdrant = initialize_qdrant()
 
-embedding_model = SentenceTransformer(
-    EMBEDDING_MODEL
-)
+_embedding_model = None
+
+def get_embedding_model():
+
+    global _embedding_model
+
+    if _embedding_model is None:
+
+        _embedding_model = SentenceTransformer(
+            EMBEDDING_MODEL
+        )
+
+    return _embedding_model
 
 
 def chunk_text(
@@ -123,134 +133,3 @@ def read_file(file_path: str):
         return None
 
 
-
-def generate_repo_embeddings(url: str, BATCH_SIZE = 100):
-
-
-    temp_dir = tempfile.mkdtemp()
-
-    try:
-
-
-        Repo.clone_from(
-            url,
-            temp_dir
-        )
-
-        points = []
-        total_chunks = 0
-
-
-        for root, dirs, files in os.walk(temp_dir):
-
-            # Ignore heavy dirs
-            dirs[:] = [
-                d for d in dirs
-                if d not in IGNORE_DIRS
-            ]
-
-            for file in files:
-
-                file_ext = os.path.splitext(file)[1]
-
-                if (
-                    file_ext
-                    not in ALLOWED_EXTENSIONS
-                ):
-
-                    continue
-
-                file_path = os.path.join(
-                    root,
-                    file
-                )
-
-                content = read_file(
-                    file_path
-                )
-
-                if not content:
-
-                    continue
-
-
-                chunks = chunk_text(content)
-
-                embeddings = embedding_model.encode(
-                    chunks
-                ).tolist()
-
-                for idx, (chunk, embedding) in enumerate(
-                    zip(chunks, embeddings)
-                ):
-
-                    relative_path = os.path.relpath(
-                        file_path,
-                        temp_dir
-                    )
-
-                    point = PointStruct(
-                        id=str(uuid.uuid4()),
-
-                        vector=embedding,
-
-                        payload={
-                            "repo_url": url,
-                            "file_path": relative_path,
-                            "file_name": file,
-                            "file_extension": file_ext,
-                            "chunk_index": idx,
-                            "content": chunk
-                        }
-                    )
-
-                    points.append(point)
-
-                    total_chunks += 1
-
-                    if len(points) >= BATCH_SIZE:
-
-                        qdrant.upsert(
-                            collection_name=QDRANT_COLLECTION,
-                            points=points
-                        )
-
-                        points.clear()
-
-
-
-        if points:
-            qdrant.upsert(
-                collection_name=QDRANT_COLLECTION,
-                points=points
-            )
-
-        return {
-            "status": "success",
-            "total_chunks": total_chunks,
-            "repo_url": url
-        }
-
-    except Exception as e:
-
-        return {
-            "status": "error",
-            "message": str(e)
-        }
-
-    finally:
-
-        shutil.rmtree(
-            temp_dir,
-            ignore_errors=True
-        )
-
-
-
-if __name__ == "__main__":
-
-    result = generate_repo_embeddings(
-        "https://github.com/Vansh-ai12/Montessa-Personal-Finance-Tracker-"
-    )
-
-    print(result)

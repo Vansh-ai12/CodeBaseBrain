@@ -6,12 +6,13 @@ from dotenv import load_dotenv
 from groq import Groq
 from groq import RateLimitError
 
+from database import SessionLocal
+from models import Project
 from schemas import AnalysisCreateSchema
 
-
+from llm.repo_input import get_embedding_model
 
 from langchain_qdrant import QdrantVectorStore
-from sentence_transformers import SentenceTransformer
 
 from qdrant_client.http.models import Filter, FieldCondition, MatchValue
 
@@ -19,17 +20,55 @@ from pydantic import ValidationError
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
-embeddings_model = SentenceTransformer(
-    EMBEDDING_MODEL
-)
+BROAD_KEYWORDS = [
+    "entire",
+    "whole",
+    "overall",
+    "complete",
+    "architecture",
+    "codebase"
+]
 
 
 
-vector_db = QdrantVectorStore.from_existing_collection(
-    url="http://localhost:6333",
-    collection_name="repo_chunks",
-    embedding=embeddings_model,
-)
+_vector_db = None
+
+
+def keyword_search_score(
+    query: str,
+    text: str
+):
+
+    query_words = query.lower().split()
+
+    text = text.lower()
+
+    score = 0
+
+    for word in query_words:
+
+        if word in text:
+            score += 1
+
+    return score
+
+def get_vector_db():
+
+    global _vector_db
+
+    if _vector_db is None:
+
+        _vector_db = QdrantVectorStore.from_existing_collection(
+            url="http://localhost:6333",
+            collection_name="repo_chunks",
+            embedding=get_embedding_model(),
+            content_payload_key="content",
+        )
+
+    return _vector_db
+
+
+
 
 MAX_CONTEXT_CHARS = 12000
 
@@ -41,20 +80,53 @@ client = Groq(
     api_key=os.getenv("GROQ_API_KEY")
 )
 
-def search_query_context(user_query: str,repo_url: str):
+try:
+    with open(
+        "System_Prompt.txt",
+        "r",
+        encoding="utf-8"
+    ) as file:
+        SYSTEM_PROMPT = file.read()
+except Exception:
+    SYSTEM_PROMPT = "You are a helpful coding assistant that explains and reviews repositories."
+
+def search_query_context(
+    user_query: str,
+    repo_url: str,
+    project_id: str
+):
+    vector_db = get_vector_db()
 
     search_results = vector_db.similarity_search(
         query=user_query,
-        k=5,
+        k=15,
         filter=Filter(
             must=[
                 FieldCondition(
                     key="repo_url",
                     match=MatchValue(value=repo_url)
+                ),
+                FieldCondition(
+                    key="project_id",
+                    match=MatchValue(
+                        value=project_id
+                    )
                 )
             ]
         )
     )
+    ranked_results = sorted(
+        search_results,
+
+        key=lambda result:
+            keyword_search_score(
+                user_query,
+                result.page_content
+            ),
+
+        reverse=True
+    )
+    search_results = ranked_results[:5]
 
     if not search_results:
         return "No relevant context found."
@@ -73,22 +145,44 @@ def search_query_context(user_query: str,repo_url: str):
 
 
 
-def analyze_repository(user_query: str, repo_url:str):
+def analyze_repository(user_query: str, repo_url:str,project_id:str):
 
-    with open(
-        "System_Prompt.txt",
-        "r",
-        encoding="utf-8"
-    ) as file:
+    lower_query = user_query.lower()
 
-        system_prompt = file.read()
+    broad_query_score = sum(
+        keyword in lower_query
+        for keyword in BROAD_KEYWORDS
+    )
 
-    user_query_context = search_query_context(user_query,repo_url)
+    if broad_query_score >= 2:
+
+        db = SessionLocal()
+
+        project = db.query(Project).filter(
+            Project.pid == project_id
+        ).first()
+
+        repo_summary = project.repo_summary
+
+        db.close()
+
+        if not repo_summary:
+            return {
+                "type": "repository_summary",
+                "summary": "Repository summary still generating."
+            }
+
+        return {
+            "type": "repository_summary",
+            "summary": repo_summary
+        }
+
+    user_query_context = search_query_context(user_query,repo_url,project_id)
 
     message_history = [
     {
         "role": "system",
-        "content": system_prompt
+        "content": SYSTEM_PROMPT
     },
     {
         "role": "user",
@@ -102,9 +196,7 @@ def analyze_repository(user_query: str, repo_url:str):
 
     if user_query_context == "No relevant context found.":
 
-        raise Exception(
-            "No semantic matches found"
-        )
+        print("⚠️ Warning: No relevant context found in vector similarity search.")
 
     completed_steps = set()
 
@@ -288,12 +380,14 @@ def analyze_repository(user_query: str, repo_url:str):
                 f"\n❌ Error: {str(e)}\n"
             )
 
-            break
+            raise e
 
     print(
-        "\n⚠️ Max iterations reached.\n"
+        "\n⚠️ Max iterations or terminal step reached without producing a valid OUTPUT.\n"
     )
 
-    return None
+    raise Exception(
+        "Analysis failed: Max iterations or terminal step reached without producing a valid OUTPUT."
+    )
 
 
