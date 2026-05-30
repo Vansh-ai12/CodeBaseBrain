@@ -34,10 +34,11 @@ from qdrant_client.http.models import (
 )
 
 from llm.repo_input import (
-    qdrant,
+    initialize_qdrant,
     QDRANT_COLLECTION
 )
 
+import uuid
 router = APIRouter(
     prefix="/projects",
     tags=["Projects"]
@@ -178,9 +179,11 @@ def create_project(
                 status_code=400,
                 detail="Archived repositories not allowed"
             )
+        user_id = uuid.UUID(payload["user_id"])
+
         existing_project = db.query(Project).filter(
             Project.github_url == github_url,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if existing_project:
@@ -198,7 +201,7 @@ def create_project(
         new_project = Project(
             project_name=project.project_name,
             github_url=github_url,
-            owner_id=payload["user_id"]
+            owner_id=user_id
         )
 
         db.add(new_project)
@@ -210,7 +213,7 @@ def create_project(
         embedding_task = generate_repo_embeddings.delay(
             github_url,
             str(new_project.pid),
-            str(payload["user_id"])
+            str(user_id)
         )
 
         return {
@@ -252,9 +255,9 @@ def get_all_projects(
 
     try:
 
-        projects = db.query(Project).filter(
-            Project.owner_id == payload["user_id"]
-        ).all()
+        user_id = uuid.UUID(payload["user_id"])
+
+        projects = db.query(Project).filter(Project.owner_id == user_id).all()
 
         return {
             "projects": projects
@@ -278,9 +281,11 @@ def get_project(
 
     try:
 
+        user_id = uuid.UUID(payload["user_id"])
+
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -314,10 +319,13 @@ def delete_project(
 ):
 
     try:
+        qdrant = initialize_qdrant()
+
+        user_id = uuid.UUID(payload["user_id"])
 
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -380,6 +388,7 @@ def update_project(
 ):
 
     try:
+        qdrant = initialize_qdrant()
 
         github_url = normalize_github_url(
             updated_project.github_url
@@ -450,9 +459,11 @@ def update_project(
                 detail="Archived repositories not allowed"
             )
 
+        user_id = uuid.UUID(payload["user_id"])
+
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -462,7 +473,7 @@ def update_project(
             )
         existing_project = db.query(Project).filter(
             Project.github_url == github_url,
-            Project.owner_id == payload["user_id"],
+            Project.owner_id == user_id,
             Project.pid != project.pid
         ).first()
 
@@ -502,7 +513,7 @@ def update_project(
         embedding_task = generate_repo_embeddings.delay(
             github_url,
             str(project.pid),
-            str(payload["user_id"])
+            str(user_id)
         )
 
         return {
@@ -544,9 +555,11 @@ def create_project_analysis(
 
     try:
 
+        user_id = uuid.UUID(payload["user_id"])
+
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -561,7 +574,7 @@ def create_project_analysis(
             user_query=user_query,
             repo_url=github_url,
             project_id=str(project.pid),
-            owner_id=str(payload["user_id"])
+            owner_id=str(user_id)
         )
         return {
             "message": "Analysis started",
@@ -593,9 +606,11 @@ def get_project_analyses(
 
     try:
 
+        user_id = uuid.UUID(payload["user_id"])
+
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -635,9 +650,11 @@ def get_single_analysis(
 
     try:
 
+        user_id = uuid.UUID(payload["user_id"])
+
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == payload["user_id"]
+            Project.owner_id == user_id
         ).first()
 
         if not project:
@@ -668,3 +685,51 @@ def get_single_analysis(
             status_code=500,
             detail=str(e)
         )
+    
+@router.delete(
+    "/{project_id}/analysis/{analysis_id}"
+)
+def delete_analysis(
+    project_id: str,
+    analysis_id: str,
+    payload=Depends(verify_token),
+    db: Session = Depends(get_db)
+):
+    user_id = uuid.UUID(
+        payload["user_id"]
+    )
+
+    project = db.query(Project).filter(
+        Project.pid == project_id,
+        Project.owner_id == user_id
+    ).first()
+
+    if not project:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    analysis = db.query(
+        ProjectAnalysis
+    ).filter(
+        ProjectAnalysis.analysis_id
+        == analysis_id,
+        ProjectAnalysis.project_id
+        == project.pid
+    ).first()
+
+    if not analysis:
+        raise HTTPException(
+            status_code=404,
+            detail="Analysis not found"
+        )
+
+    db.delete(analysis)
+
+    db.commit()
+
+    return {
+        "message":
+        "Analysis deleted"
+    }

@@ -6,8 +6,13 @@ from uuid import UUID
 
 class UserSchema(BaseModel):
     username: str
-    emailId: str
-    password:str
+    email: str
+    password: str
+
+
+class UserLoginSchema(BaseModel):
+    email: str
+    password: str
 
 class ProjectCreateSchema(BaseModel):
     project_name: str

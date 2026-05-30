@@ -79,7 +79,7 @@ def initialize_qdrant():
     return qdrant
 
 
-qdrant = initialize_qdrant()
+
 
 _embedding_model = None
 
@@ -94,6 +94,9 @@ def get_embedding_model():
         )
 
     return _embedding_model
+
+
+
 
 
 def chunk_text(

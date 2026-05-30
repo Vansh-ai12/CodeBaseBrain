@@ -1,29 +1,18 @@
-import datetime
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth.auth_handler import create_access_token
 from database import get_db
-from schemas import UserSchema
+from schemas import UserSchema, UserLoginSchema
 from models import User
 
 from passlib.context import CryptContext
 
-import jwt
-
-from dotenv import load_dotenv
-import os
-
-load_dotenv()
-
-SECRET_KEY = os.getenv("SECRET_KEY")
-
-ALGORITHM = "HS256"
-
 pwd_context = CryptContext(
-    schemes=["bcrypt"],
+    # bcrypt has platform/version quirks on Windows/Python 3.13 and also has a 72-byte password limit.
+    # pbkdf2_sha256 is stable across platforms and avoids that limit.
+    schemes=["pbkdf2_sha256"],
     deprecated="auto"
 )
 
@@ -36,10 +25,10 @@ router = APIRouter(
 def signup(user: UserSchema, db: Session = Depends(get_db)):
 
     try:
+        if len(user.password.encode("utf-8")) > 4096:
+            raise HTTPException(status_code=400, detail="Password too long")
 
-        existing_user = db.query(User).filter(
-            User.emailId == user.emailId
-        ).first()
+        existing_user = db.query(User).filter(User.email == user.email).first()
 
         if existing_user:
             raise HTTPException(
@@ -49,11 +38,7 @@ def signup(user: UserSchema, db: Session = Depends(get_db)):
 
         hashed_password = pwd_context.hash(user.password)
 
-        new_user = User(
-            username=user.username,
-            emailId=user.emailId,
-            hashed_password=hashed_password
-        )
+        new_user = User(username=user.username, email=user.email, hashed_password=hashed_password)
 
         db.add(new_user)
 
@@ -61,9 +46,18 @@ def signup(user: UserSchema, db: Session = Depends(get_db)):
 
         db.refresh(new_user)
 
+        token = create_access_token(
+            {
+                "user_id": str(new_user.id),
+                "email": new_user.email,
+            }
+        )
+
         return {
             "message": "User signed up successfully",
-            "user_id": new_user.id
+            "user_id": str(new_user.id),
+            "access_token": token,
+            "token_type": "bearer",
         }
 
     except SQLAlchemyError as e:
@@ -78,16 +72,15 @@ def signup(user: UserSchema, db: Session = Depends(get_db)):
 
 @router.post("/login")
 def login(
-    email: str,
-    password: str,
+    data: UserLoginSchema,
     db: Session = Depends(get_db)
 ):
 
     try:
+        if len(data.password.encode("utf-8")) > 4096:
+            raise HTTPException(status_code=400, detail="Password too long")
 
-        existing_user = db.query(User).filter(
-            User.emailId == email
-        ).first()
+        existing_user = db.query(User).filter(User.email == data.email).first()
 
         if not existing_user:
             raise HTTPException(
@@ -95,10 +88,7 @@ def login(
                 detail="User not found"
             )
 
-        is_valid_password = pwd_context.verify(
-            password,
-            existing_user.hashed_password
-        )
+        is_valid_password = pwd_context.verify(data.password, existing_user.hashed_password)
 
         if not is_valid_password:
             raise HTTPException(
@@ -106,16 +96,12 @@ def login(
                 detail="Invalid password"
             )
 
-        payload = {
-            "user_id": existing_user.id,
-            "email": existing_user.emailId,
-            "exp": datetime.utcnow() + datetime.timedelta(hours=1)
-        }
-
-        token = create_access_token({
-            "user_id":existing_user.id,
-            "email":existing_user.emailId
-        })
+        token = create_access_token(
+            {
+                "user_id": str(existing_user.id),
+                "email": existing_user.email,
+            }
+        )
 
         return {
             "access_token": token,

@@ -23,7 +23,7 @@ from git import Repo
 
 
 
-from llm.repo_input import IGNORE_DIRS , ALLOWED_EXTENSIONS , read_file , chunk_text , QDRANT_COLLECTION, qdrant ,  get_embedding_model
+from llm.repo_input import IGNORE_DIRS , ALLOWED_EXTENSIONS , read_file , chunk_text , QDRANT_COLLECTION, initialize_qdrant,  get_embedding_model
 
 from llm.repo_summary import (
     summarize_file,
@@ -47,7 +47,7 @@ app = Celery(
     retry_backoff=True,
     retry_kwargs={"max_retries": 3}
 )
-def analyse_repository_task(
+def analyze_repository_task(
     user_query: str,
     repo_url: str,
     project_id: str,
@@ -68,7 +68,7 @@ def analyse_repository_task(
         if analysis_result.get("type") == "repository_summary":
 
             user = db.query(User).filter(
-                User.id == owner_id
+                User.id == uuid.UUID(owner_id)
             ).first()
 
             if user:
@@ -84,7 +84,7 @@ def analyse_repository_task(
 
         project = db.query(Project).filter(
             Project.pid == project_id,
-            Project.owner_id == owner_id
+            Project.owner_id == uuid.UUID(owner_id)
         ).first()
 
         if not project:
@@ -127,7 +127,7 @@ def analyse_repository_task(
         db.refresh(new_analysis)
 
         user = db.query(User).filter(
-            User.id == owner_id
+            User.id == uuid.UUID(owner_id)
         ).first()
 
         if user:
@@ -183,6 +183,7 @@ def generate_repo_embeddings(
         file_summaries = []
         embedding_model = get_embedding_model()
         processed_summary_files = 0
+        qdrant = initialize_qdrant()
 
         for root, dirs, files in os.walk(temp_dir):
 

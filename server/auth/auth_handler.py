@@ -3,9 +3,9 @@ from fastapi.security import OAuth2PasswordBearer
 import jwt
 from jwt.exceptions import InvalidTokenError
 from datetime import datetime, timedelta
-import os
+from config import get_secret_key
 
-SECRET_KEY = "mysecretkey"
+SECRET_KEY = get_secret_key()
 ALGORITHM = "HS256"
 
 oauth2_scheme = OAuth2PasswordBearer(

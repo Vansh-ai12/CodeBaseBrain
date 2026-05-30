@@ -10,9 +10,11 @@ from database import SessionLocal
 from models import Project
 from schemas import AnalysisCreateSchema
 
-from llm.repo_input import get_embedding_model
+
 
 from langchain_qdrant import QdrantVectorStore
+
+from langchain_huggingface import HuggingFaceEmbeddings
 
 from qdrant_client.http.models import Filter, FieldCondition, MatchValue
 
@@ -28,6 +30,15 @@ BROAD_KEYWORDS = [
     "architecture",
     "codebase"
 ]
+
+BASE_DIR = os.path.dirname(
+    os.path.abspath(__file__)
+)
+
+PROMPT_PATH = os.path.join(
+    BASE_DIR,
+    "System_Prompt.txt"
+)
 
 
 
@@ -55,13 +66,16 @@ def keyword_search_score(
 def get_vector_db():
 
     global _vector_db
+    langchain_embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
 
     if _vector_db is None:
 
         _vector_db = QdrantVectorStore.from_existing_collection(
             url="http://localhost:6333",
             collection_name="repo_chunks",
-            embedding=get_embedding_model(),
+            embedding=langchain_embeddings,
             content_payload_key="content",
         )
 
@@ -80,15 +94,31 @@ client = Groq(
     api_key=os.getenv("GROQ_API_KEY")
 )
 
-try:
-    with open(
-        "System_Prompt.txt",
-        "r",
-        encoding="utf-8"
-    ) as file:
-        SYSTEM_PROMPT = file.read()
-except Exception:
-    SYSTEM_PROMPT = "You are a helpful coding assistant that explains and reviews repositories."
+
+
+def load_system_prompt():
+
+    try:
+
+        with open(
+            PROMPT_PATH,
+            "r",
+            encoding="utf-8"
+        ) as file:
+
+            return file.read()
+
+    except Exception as e:
+
+        print(
+            f"Failed to load prompt: {str(e)}"
+        )
+
+        return """
+You are a helpful coding assistant.
+Return valid JSON.
+"""
+
 
 def search_query_context(
     user_query: str,
@@ -154,6 +184,8 @@ def analyze_repository(user_query: str, repo_url:str,project_id:str):
         for keyword in BROAD_KEYWORDS
     )
 
+    SYSTEM_PROMPT = load_system_prompt()
+
     if broad_query_score >= 2:
 
         db = SessionLocal()
@@ -184,15 +216,17 @@ def analyze_repository(user_query: str, repo_url:str,project_id:str):
         "role": "system",
         "content": SYSTEM_PROMPT
     },
+
     {
         "role": "user",
         "content": (
             f"Repository Context:\n\n"
             f"{user_query_context}\n\n"
-            f"User Question:\n{user_query}"
+            f"User Question:\n{user_query}\n\n"
+            f"Return ONLY valid JSON."
         )
     }
-    ]
+]
 
     if user_query_context == "No relevant context found.":
 
@@ -226,6 +260,9 @@ def analyze_repository(user_query: str, repo_url:str,project_id:str):
                 .message
                 .content
             )
+            print("\nRAW RESPONSE:\n")
+            print(raw_response)
+            print("\n")
 
             parsed_response = json.loads(
                 raw_response

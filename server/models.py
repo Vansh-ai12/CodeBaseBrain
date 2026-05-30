@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, String, Text , Integer
+from sqlalchemy import Column, ForeignKey, String, Text, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -19,15 +19,18 @@ class User(Base):
         default=uuid.uuid4
     )
 
-    name = Column(String)
+    username = Column(
+        String,
+        nullable=False
+    )
 
-    emailId = Column(
+    email = Column(
         String,
         unique=True,
         nullable=False
     )
 
-    passWd = Column(
+    hashed_password = Column(
         String(255),
         nullable=False
     )
